@@ -19,6 +19,8 @@ func (n *node) watch(privateKey key.NodePrivate) error {
 		session, err := engine.New(engine.Options{
 			Transport: transport.Options{
 				Environment:                n.runtime.Environment,
+				PeerFraming:                n.options.PeerFraming, // lx
+				RelayOnly:                  n.options.RelayOnly,   // lx
 				Context:                    n.ctx,
 				PrivateKey:                 privateKey,
 				DiscoKey:                   n.discoKey,

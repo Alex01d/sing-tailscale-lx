@@ -61,7 +61,7 @@ func New(options Options) (*Session, error) {
 	options.Transport.MTU = cmp.Or(options.Transport.MTU, tunnel.DefaultMTU)
 	options.Transport.InboundHeadroom = cmp.Or(options.Transport.InboundHeadroom, tun.MaxReturnHeadroom)
 	s := &Session{writeInbound: options.WriteInbound, headroom: options.Transport.InboundHeadroom}
-	device, err := wireguard.NewDevice(wireguard.Options[*peerState]{
+	deviceOptions := wireguard.Options[*peerState]{
 		Logger:        wireguardLogger{options.Transport.Logger},
 		PrivateKey:    options.Transport.PrivateKey,
 		MTU:           int(options.Transport.MTU),
@@ -82,10 +82,33 @@ func New(options Options) (*Session, error) {
 			return options.NewOutboundQueue(write)
 		},
 		NewPeer: func(*wireguard.Peer[*peerState]) *peerState { return new(peerState) },
-	})
+	}
+	// lx: use the per-client framing policy before bringing up any peer.
+	if framing := options.Transport.PeerFraming; framing != nil {
+		deviceOptions.HandshakeType = framing.HandshakeType
+		deviceOptions.DisableCookies = framing.DisableCookies
+		deviceOptions.Timings = framing.Timings
+		if framing.PadContent != nil {
+			prepare := deviceOptions.PrepareOutbound
+			deviceOptions.RearHeadroom += framing.ContentRoom
+			deviceOptions.MTU = 0
+			deviceOptions.PrepareOutbound = func(peer *wireguard.Peer[*peerState], packet *buf.Buffer) wireguard.Verdict {
+				verdict := prepare(peer, packet)
+				if verdict == wireguard.Send {
+					framing.PadContent(packet)
+				}
+				return verdict
+			}
+			deviceOptions.PrepareKeepalive = func(_ *wireguard.Peer[*peerState], packet *buf.Buffer) {
+				framing.PadContent(packet)
+			}
+		}
+	}
+	device, err := wireguard.NewDevice(deviceOptions)
 	if err != nil {
 		return nil, err
 	}
+	options.Transport.LiveIndex = device.HasIndex // lx
 	s.device = device
 	s.paths = transport.New(options.Transport)
 	s.tunnel = tunnel.New(device, options.Transport.DiscoKey.Public())

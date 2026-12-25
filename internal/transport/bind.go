@@ -24,14 +24,23 @@ func (t *Transport) Rebind() error {
 	local := readLocalNetwork(t.env.InterfaceFinder)
 	mtu := max(t.mtu, min(local.mtu, maxDiscoProbeSize))
 	ctx, cancel := context.WithCancel(t.ctx)
+	if t.framing != nil { // lx
+		mtu = t.framing.ReceiveSize(mtu)
+	}
 	if t.relay != nil {
 		if err := t.relay.resume(ctx, t, mtu); err != nil {
 			cancel()
 			return E.Cause(err, "listen for peer relay")
 		}
 	}
-	sockets, err := t.env.listenPair(ctx, t.listenPort, t.port, mtu, t.headroom)
+	var sockets sockets
+	var err error
+	if !t.relayOnly { // lx
+		sockets, err = t.env.listenPair(ctx, t.listenPort, t.port, mtu, t.headroom)
+	}
 	switch {
+	case t.relayOnly:
+		t.env.Logger.Debug("using DERP only for peer traffic")
 	case err == nil && t.env.UDPDetour != nil:
 		t.env.Logger.Debug("using UDP detour for peer traffic")
 	case err == nil:

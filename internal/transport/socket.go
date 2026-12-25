@@ -108,10 +108,12 @@ func (t *Transport) receiveDERP(region int, node key.NodePublic, buffer *buf.Buf
 		buffer.Release()
 		return
 	}
-	t.receive([]wireguard.Datagram{{
-		Source: &derpSource{client: t.derp, region: region, node: node},
-		Buffer: buffer,
-	}})
+	packetSource := &derpSource{transport: t, region: region, node: node}
+	if datagram, ok := t.incoming(packetSource, buffer); ok { // lx
+		t.receive([]wireguard.Datagram{datagram})
+	} else {
+		buffer.Release()
+	}
 }
 
 func (t *Transport) readUDP(active *binding, socket *udp.Socket, mtu int) {
@@ -146,9 +148,13 @@ func (t *Transport) readUDP(active *binding, socket *udp.Socket, mtu int) {
 				continue
 			}
 			if remote == nil || remote.path != path {
-				remote = &udpSource{binding: active, path: path}
+				remote = &udpSource{transport: t, binding: active, path: path}
 			}
-			batch = append(batch, wireguard.Datagram{Source: remote, Buffer: packet})
+			if datagram, ok := t.incoming(remote, packet); ok { // lx
+				batch = append(batch, datagram)
+			} else {
+				packet.Release()
+			}
 		}
 		if len(batch) != 0 {
 			t.receive(batch)
@@ -165,7 +171,7 @@ func (t *Transport) receiveUDP(address netip.AddrPort, buffer *buf.Buffer) (path
 		return path{}, false
 	}
 	source := path{address: address}
-	if len(packet) > 0 && packet[0] == 0 {
+	if t.framing == nil && len(packet) > 0 && packet[0] == 0 { // lx: AWG and peer relay cannot share the UDP framing
 		header, ok := parseGeneve(packet)
 		if !ok {
 			return path{}, false

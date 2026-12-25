@@ -93,6 +93,9 @@ type update struct {
 }
 
 func (t *Transport) Prepare(config Config) []*Peer {
+	if t.relayOnly || t.framing != nil { // lx
+		config.RelayClientDisabled = true
+	}
 	current := t.peers.Load()
 	peers := make([]*Peer, len(config.Peers))
 	for i := range config.Peers {

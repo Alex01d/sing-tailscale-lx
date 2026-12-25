@@ -41,9 +41,13 @@ const (
 
 type Environment = transport.Environment
 
+type PeerFraming = transport.PeerFraming // lx: per-client WireGuard framing
+
 type Stats = tunnel.Stats
 
 type Options struct {
+	PeerFraming                *PeerFraming // lx
+	RelayOnly                  bool         // lx
 	Hostname                   string
 	AppName                    string
 	Version                    string

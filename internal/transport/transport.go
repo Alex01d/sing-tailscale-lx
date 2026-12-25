@@ -38,6 +38,9 @@ type Environment struct {
 
 type Options struct {
 	Environment
+	PeerFraming                *PeerFraming      // lx
+	RelayOnly                  bool              // lx
+	LiveIndex                  func(uint32) bool // lx
 	Context                    context.Context
 	PrivateKey                 key.NodePrivate
 	DiscoKey                   key.DiscoPrivate
@@ -62,6 +65,9 @@ type Config struct {
 }
 
 type Transport struct {
+	framing     *PeerFraming      // lx
+	relayOnly   bool              // lx
+	liveIndex   func(uint32) bool // lx
 	ctx         context.Context
 	env         Environment
 	listenPort  uint16
@@ -95,13 +101,16 @@ func New(options Options) *Transport {
 		mtu:        max(1500, int(options.MTU)+wireguard.HeaderSize+geneveSize+wireguard.Tailroom),
 		headroom:   max(0, options.InboundHeadroom-wireguard.HeaderSize),
 		env:        options.Environment,
+		framing:    options.PeerFraming, // lx
+		relayOnly:  options.RelayOnly,   // lx
+		liveIndex:  options.LiveIndex,   // lx
 		onDERP:     options.OnDERPPacket,
 		privateKey: options.DiscoKey,
 		publicKey:  options.DiscoKey.Public(),
 		nodeKey:    options.PrivateKey.Public(),
 	}
 	t.peers.Store(&peerIndex{})
-	if options.RelayServerPort != nil {
+	if options.RelayServerPort != nil && !t.relayOnly && t.framing == nil { // lx
 		t.relay = newRelayServer(*options.RelayServerPort, options.RelayServerStaticEndpoints)
 	}
 	t.derp = derp.NewClient(derp.ClientOptions{

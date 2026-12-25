@@ -5,15 +5,15 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sagernet/sing-tailscale/derp"
 	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing-wireguard"
 	"github.com/sagernet/sing/common/buf"
 )
 
 type udpSource struct {
-	binding *binding
-	path    path
+	transport *Transport
+	binding   *binding
+	path      path
 }
 
 func (s *udpSource) Identity() []byte {
@@ -23,13 +23,13 @@ func (s *udpSource) Identity() []byte {
 }
 
 func (s *udpSource) Reply(packet *buf.Buffer) error {
-	return s.binding.sendUDP(s.path, []*buf.Buffer{packet})
+	return s.binding.sendUDP(s.path, []*buf.Buffer{s.transport.outgoing(cookiePacket, packet)}) // lx
 }
 
 type derpSource struct {
-	client *derp.Client
-	region int
-	node   key.NodePublic
+	transport *Transport
+	region    int
+	node      key.NodePublic
 }
 
 func (s *derpSource) Identity() []byte {
@@ -37,7 +37,7 @@ func (s *derpSource) Identity() []byte {
 }
 
 func (s *derpSource) Reply(packet *buf.Buffer) error {
-	return s.client.Reply(s.region, s.node, packet)
+	return s.transport.derp.Reply(s.region, s.node, s.transport.outgoing(cookiePacket, packet)) // lx
 }
 
 func (p *Peer) FrontHeadroom() int {
@@ -58,10 +58,35 @@ func (p *Peer) Authenticated(remote wireguard.Source) {
 }
 
 func (p *Peer) SendInitiation(packet *buf.Buffer) error {
-	return p.Send([]*buf.Buffer{packet})
+	// lx: send each decoy separately to preserve datagram sizes on UDP GSO.
+	if f := p.transport.framing; f != nil {
+		for _, data := range f.Burst() {
+			decoy := buf.NewSize(PacketFrontHeadroom - wireguard.HeaderSize + len(data))
+			decoy.Resize(PacketFrontHeadroom-wireguard.HeaderSize, 0)
+			decoy.Write(data)
+			if err := p.send([]*buf.Buffer{decoy}); err != nil {
+				packet.Release()
+				return err
+			}
+		}
+	}
+	return p.send([]*buf.Buffer{p.transport.outgoing(initiationPacket, packet)})
+}
+
+func (p *Peer) SendResponse(packet *buf.Buffer) error {
+	return p.send([]*buf.Buffer{p.transport.outgoing(responsePacket, packet)})
 }
 
 func (p *Peer) Send(packets []*buf.Buffer) error {
+	if p.transport.framing != nil {
+		for i, packet := range packets {
+			packets[i] = p.transport.outgoing(dataPacket, packet)
+		}
+	}
+	return p.send(packets)
+}
+
+func (p *Peer) send(packets []*buf.Buffer) error {
 	t := p.transport
 	active := t.active.Load()
 	now := time.Now()
@@ -89,7 +114,7 @@ func (p *Peer) Send(packets []*buf.Buffer) error {
 	}
 	p.access.Unlock()
 	t.sendDisco(messages)
-	if active != nil {
+	if active != nil && !t.relayOnly { // lx
 		if direct.fresh(now) {
 			err := active.sendUDP(direct.path, packets)
 			if err != nil {
